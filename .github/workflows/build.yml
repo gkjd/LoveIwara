@@ -5,6 +5,11 @@ on:
     branches: [ master, main ]
   workflow_dispatch:
 
+env:
+  KEYSTORE_PASSWORD: dshbuild
+  KEY_ALIAS: key
+  KEY_PASSWORD: dshbuild
+
 jobs:
   build:
     runs-on: ubuntu-latest
