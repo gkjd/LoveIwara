@@ -30,6 +30,9 @@ import 'package:i_iwara/utils/logger_utils.dart';
 import 'package:path/path.dart' as path_lib;
 import 'package:i_iwara/i18n/strings.g.dart' as slang;
 
+// 分段主动断开信号（不是错误）
+class _SegmentBreak implements Exception {}
+
 /// 批量删除结果统计（用于“按日期删除”等耗时批量操作的结果汇总）。
 class DeleteTasksResult {
   /// 本次尝试删除的任务总数。
@@ -1521,6 +1524,7 @@ class DownloadService extends GetxService {
     });
 
     while (retryCount < maxRetries) {
+      final int segStart = task.downloadedBytes;
       try {
         LogUtils.i(
           '开始下载任务: ${task.fileName} (重试次数: $retryCount)',
@@ -1705,6 +1709,14 @@ class DownloadService extends GetxService {
                 }
                 // chunk.length 在该 stream 中被推断为 num，需显式转 int
                 task.downloadedBytes += (chunk.length as int);
+                // 每 5MB 主动断一次重连，避免长连接被 CDN 限速
+                if (task.downloadedBytes - segStart >= 5 * 1024 * 1024) {
+                  subscription?.cancel();
+                  if (!completer.isCompleted) {
+                    completer.completeError(_SegmentBreak());
+                  }
+                  return;
+                }
                 // 不再直接更新 _activeTasks以避免触发整个列表的重建
                 // _activeTasks[task.id] = task;
 
@@ -1848,6 +1860,10 @@ class DownloadService extends GetxService {
           await Future.delayed(retryDelay);
           continue;
         }
+      } on _SegmentBreak {
+        // 分段主动断开 → 立即重连续传，不计入重试次数
+        await _cleanupDownload(task, raf, subscription);
+        continue;
       } catch (e) {
         // 针对网络类错误做一点「智能重试」：
         // 1) 链接已死（403 签名失效、404/410 资源换了地址）：视频任务必须强制
