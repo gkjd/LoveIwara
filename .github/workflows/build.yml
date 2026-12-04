@@ -29,9 +29,18 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Generate keystore
+      - name: Prepare keystore
         run: |
-          keytool -genkey -v -keystore android/app/keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias key -storepass dshbuild -keypass dshbuild -dname "CN=DSH Build, OU=Dev, O=DSH, L=CN, S=CN, C=CN"
+          # 仓库里带了一份固定 keystore：这样每次构建签名一致，新版能直接覆盖安装，
+          # 不用卸载旧版（卸载会丢登录状态和 App 内的下载记录）。
+          if [ -s android/app/keystore.jks ]; then
+            echo "使用仓库内固定 keystore"
+          else
+            echo "仓库内没有 keystore，临时生成一个（本版将无法覆盖安装）"
+            keytool -genkey -v -keystore android/app/keystore.jks -keyalg RSA -keysize 2048 \
+              -validity 10000 -alias key -storepass dshbuild -keypass dshbuild \
+              -dname "CN=DSH Build, OU=Dev, O=DSH, L=CN, S=CN, C=CN"
+          fi
 
       - name: Install dependencies
         run: flutter pub get

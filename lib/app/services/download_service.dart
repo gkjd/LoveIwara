@@ -1596,6 +1596,18 @@ class DownloadService extends GetxService {
           LogUtils.w('Range请求获取文件大小失败: $e', 'DownloadService');
         }
 
+        // ── 多连接分段下载 ──────────────────────────────────────────────
+        // Iwara CDN 会掐单连接的速度（实测一条连接 ~0.2MB/s），但同一时刻多开
+        // 连接能线性叠加（16 路实测 ~2.4MB/s）。文件够大就切 16 段并发，
+        // 否则照旧走下面的单连接逻辑（小文件分段反而更慢）。
+        if (task.totalBytes >= _segMinBytes) {
+          final handled = await _downloadSegmented(task, cancelToken);
+          if (handled) {
+            _processQueue();
+            return;
+          }
+        }
+
         final response = await dio.get(
           task.url,
           cancelToken: cancelToken,
@@ -1959,6 +1971,213 @@ class DownloadService extends GetxService {
         _downloadQueue.isNotEmpty) {
       _processQueue();
     }
+  }
+
+  // ===== 多连接分段下载（2026-12-05）=================================
+  // 单连接被 CDN 限速时，把文件按字节切成 N 段，每段一条 Range 连接并发写
+  // 自己的分片文件，全部齐了再按顺序合并。
+  // 分片名固定（<savePath>.seg<index>），所以暂停/崩溃后能按分片大小续传。
+  static const int _segConnections = 16;
+  static const int _segMinBytes = 6 * 1024 * 1024; // 小于 6MB 不值当分段
+
+  File _segFile(String savePath, int i) => File('$savePath.seg$i');
+
+  int _minInt(int a, int b) => a < b ? a : b;
+
+  /// 返回 true = 已处理完（成功或取消），false = 不适用/不支持 Range（回落单连接）
+  Future<bool> _downloadSegmented(
+    DownloadTask task,
+    CancelToken cancelToken,
+  ) async {
+    final int total = task.totalBytes;
+    if (total < _segMinBytes) return false;
+
+    final file = File(task.savePath);
+    await file.parent.create(recursive: true);
+
+    final int n = _segConnections;
+    final int segLen = (total + n - 1) ~/ n;
+    final segs = List<File>.generate(n, (i) => _segFile(task.savePath, i));
+
+    // 续传：各分片以磁盘实际大小为起点
+    int done = 0;
+    bool anySeg = false;
+    for (int i = 0; i < n; i++) {
+      final start = i * segLen;
+      final end = _minInt(total - 1, start + segLen - 1);
+      final segTotal = end - start + 1;
+      var have = (await segs[i].exists()) ? await segs[i].length() : 0;
+      if (have > segTotal) have = 0; // 脏分片：这段重下
+      if (have > 0) anySeg = true;
+      done += have;
+    }
+    // 没有任何分片却残留半截主文件（旧版本单连接留下的）→ 清掉，避免两套数据混淆
+    if (!anySeg && await file.exists()) {
+      await file.delete();
+    }
+
+    task.downloadedBytes = done;
+    task.status = DownloadStatus.downloading;
+    await _updateTaskStatus(task);
+
+    task.resetSpeed();
+    _taskTimers[task.id]?.cancel();
+    _taskTimers[task.id] = Timer.periodic(const Duration(seconds: 1), (_) {
+      task.updateSpeed();
+      _repository.updateTask(task);
+    });
+
+    LogUtils.i(
+      '分段下载开始: ${task.fileName} '
+      '${(total / 1048576).toStringAsFixed(1)}MB / $n 路'
+      '${done > 0 ? '（续传 ${(done / 1048576).toStringAsFixed(1)}MB）' : ''}',
+      'DownloadService',
+    );
+
+    int failed = 0;
+    bool cancelled = false;
+    bool noRange = false;
+
+    Future<void> one(int i) async {
+      final start = i * segLen;
+      final end = _minInt(total - 1, start + segLen - 1);
+      final segTotal = end - start + 1;
+      final f = segs[i];
+      int attempt = 0;
+      while (true) {
+        if (cancelToken.isCancelled) {
+          cancelled = true;
+          return;
+        }
+        final have = (await f.exists()) ? await f.length() : 0;
+        if (have >= segTotal) return; // 这段齐了
+        if (noRange) return;
+        if (attempt >= 3) {
+          failed++;
+          LogUtils.w('分段失败: ${task.fileName} 第 $i 段', 'DownloadService');
+          return;
+        }
+        attempt++;
+        try {
+          final resp = await dio.get(
+            task.url,
+            cancelToken: cancelToken,
+            options: Options(
+              responseType: ResponseType.stream,
+              followRedirects: true,
+              validateStatus: (st) => st == 206 || st == 200,
+              headers: {
+                'Range': 'bytes=${start + have}-$end',
+                'Accept-Encoding': 'identity',
+                'Referer': 'https://www.iwara.tv/',
+                'Accept': '*/*',
+              },
+              sendTimeout: const Duration(seconds: 30),
+              receiveTimeout: const Duration(seconds: 60),
+            ),
+          );
+          // 服务端不认 Range（回 200 整包）：分段就失去意义，回退单连接
+          if (resp.statusCode != 206) {
+            noRange = true;
+            return;
+          }
+          final body = resp.data as ResponseBody;
+          final raf = await f.open(mode: FileMode.writeOnlyAppend);
+          try {
+            await for (final chunk in body.stream) {
+              if (cancelToken.isCancelled) break;
+              await raf.writeFrom(chunk);
+              done += chunk.length;
+              task.downloadedBytes = done;
+              _notifyProgress(task.id);
+            }
+          } finally {
+            await raf.close();
+          }
+        } on DioException catch (e) {
+          if (e.type == DioExceptionType.cancel) {
+            cancelled = true;
+            return;
+          }
+          await Future.delayed(const Duration(seconds: 1));
+        } catch (e) {
+          LogUtils.w('分段下载异常 [$i]: $e', 'DownloadService');
+          await Future.delayed(const Duration(seconds: 1));
+        }
+      }
+    }
+
+    await Future.wait(List<Future<void>>.generate(n, one));
+
+    if (noRange) {
+      // 不支持分段：清掉分片，回到单连接从头下
+      for (final s in segs) {
+        try {
+          if (await s.exists()) await s.delete();
+        } catch (_) {}
+      }
+      LogUtils.w('服务器不支持 Range，回落单连接: ${task.fileName}', 'DownloadService');
+      return false;
+    }
+    if (cancelled || cancelToken.isCancelled) {
+      // 分片留在盘上，下次续传；任务状态由 whenCancel 写成 paused
+      LogUtils.i('分段下载已暂停，保留分片待续传: ${task.fileName}', 'DownloadService');
+      return true;
+    }
+    if (failed > 0) {
+      throw FileSystemException(
+        message: '分段下载未完成（$failed/$n 段失败），分片已保留，重试会接着下',
+        type: FileErrorType.ioError,
+      );
+    }
+
+    // ── 合并 ──
+    final tmp = File('${task.savePath}.merging');
+    if (await tmp.exists()) await tmp.delete();
+    final out = await tmp.open(mode: FileMode.writeOnly);
+    try {
+      for (int i = 0; i < n; i++) {
+        final raf = await segs[i].open(mode: FileMode.read);
+        try {
+          while (true) {
+            final buf = await raf.read(1 << 20);
+            if (buf.isEmpty) break;
+            await out.writeFrom(buf);
+          }
+        } finally {
+          await raf.close();
+        }
+      }
+    } finally {
+      await out.close();
+    }
+
+    final merged = await tmp.length();
+    if (merged != total) {
+      try {
+        await tmp.delete();
+      } catch (_) {}
+      throw FileSystemException(
+        message: '分段合并后大小不符：$merged / $total',
+        type: FileErrorType.ioError,
+      );
+    }
+    if (await file.exists()) await file.delete();
+    await tmp.rename(task.savePath);
+    for (final s in segs) {
+      try {
+        if (await s.exists()) await s.delete();
+      } catch (_) {}
+    }
+
+    task.downloadedBytes = total;
+    task.totalBytes = total;
+    task.completedAt = DateTime.now();
+    task.status = DownloadStatus.completed;
+    await _updateTaskStatus(task);
+    await _cleanupDownload(task, null, null);
+    LogUtils.i('分段下载完成: ${task.fileName}（$n 路）', 'DownloadService');
+    return true;
   }
 
   // 释放资源（不移除 activeDownloads）
@@ -3227,3 +3446,4 @@ class VideoTaskDuplicateCheckResult {
     required this.existingQualities,
   });
 }
+
