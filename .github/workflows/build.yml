@@ -27,8 +27,8 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Build APK (arm64)
-        run: flutter build apk --release --target-platform android-arm64
+      - name: Build APK (standard flavor, arm64)
+        run: flutter build apk --release --flavor standard --target-platform android-arm64
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
