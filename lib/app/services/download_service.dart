@@ -1980,6 +1980,17 @@ class DownloadService extends GetxService {
   static const int _segConnections = 16;
   static const int _segMinBytes = 6 * 1024 * 1024; // 小于 6MB 不值当分段
 
+  // 所有任务共享的并发闸门。
+  // 5 个任务 × 16 段 = 80 条连接同时打 CDN，超出它的单 IP 并发上限，
+  // 新连接会被随机重置（实测有段只下到 80KB 就断）。全局只放 12 条。
+  static const int _segMaxActiveConnections = 12;
+  static final _SegSemaphore _segGate =
+      _SegSemaphore(_segMaxActiveConnections);
+
+  // 单次请求最多要这么多字节：连接中途被掐也只丢这一块，
+  // 下次从新的偏移继续，进度只增不减。
+  static const int _segChunkBytes = 2 * 1024 * 1024;
+
   File _segFile(String savePath, int i) => File('$savePath.seg$i');
 
   int _minInt(int a, int b) => a < b ? a : b;
@@ -2038,26 +2049,38 @@ class DownloadService extends GetxService {
     bool cancelled = false;
     bool noRange = false;
 
+    int notifyMark = 0;
+
     Future<void> one(int i) async {
       final start = i * segLen;
       final end = _minInt(total - 1, start + segLen - 1);
       final segTotal = end - start + 1;
       final f = segs[i];
       int attempt = 0;
+      const int maxAttempt = 24;
       while (true) {
         if (cancelToken.isCancelled) {
           cancelled = true;
           return;
         }
-        final have = (await f.exists()) ? await f.length() : 0;
+        var have = (await f.exists()) ? await f.length() : 0;
+        if (have > segTotal) {
+          // 脏分片（旧版本重复追加留下的）：截断，这段重下
+          await f.writeAsBytes(const <int>[]);
+          have = 0;
+        }
         if (have >= segTotal) return; // 这段齐了
         if (noRange) return;
-        if (attempt >= 3) {
+        if (attempt >= maxAttempt) {
           failed++;
           LogUtils.w('分段失败: ${task.fileName} 第 $i 段', 'DownloadService');
           return;
         }
         attempt++;
+        final want = _minInt(segTotal - have, _segChunkBytes);
+        final from = start + have;
+        final to = from + want - 1;
+        await _segGate.acquire();
         try {
           final resp = await dio.get(
             task.url,
@@ -2067,16 +2090,16 @@ class DownloadService extends GetxService {
               followRedirects: true,
               validateStatus: (st) => st == 206 || st == 200,
               headers: {
-                'Range': 'bytes=${start + have}-$end',
+                'Range': 'bytes=$from-$to',
                 'Accept-Encoding': 'identity',
                 'Referer': 'https://www.iwara.tv/',
                 'Accept': '*/*',
               },
               sendTimeout: const Duration(seconds: 30),
-              receiveTimeout: const Duration(seconds: 60),
+              receiveTimeout: const Duration(seconds: 45),
             ),
           );
-          // 服务端不认 Range（回 200 整包）：分段就失去意义，回退单连接
+          // 服务端不认 Range（回 200 整包）：分段失去意义，外层回退单连接
           if (resp.statusCode != 206) {
             noRange = true;
             return;
@@ -2089,7 +2112,11 @@ class DownloadService extends GetxService {
               await raf.writeFrom(chunk);
               done += chunk.length;
               task.downloadedBytes = done;
-              _notifyProgress(task.id);
+              // 12 路并发时每个 chunk 都通知会打爆 UI，按 512KB 节流
+              if (done - notifyMark >= 512 * 1024) {
+                notifyMark = done;
+                _notifyProgress(task.id);
+              }
             }
           } finally {
             await raf.close();
@@ -2099,10 +2126,14 @@ class DownloadService extends GetxService {
             cancelled = true;
             return;
           }
-          await Future.delayed(const Duration(seconds: 1));
+          await Future.delayed(
+              Duration(milliseconds: 400 * attempt.clamp(1, 8)));
         } catch (e) {
           LogUtils.w('分段下载异常 [$i]: $e', 'DownloadService');
-          await Future.delayed(const Duration(seconds: 1));
+          await Future.delayed(
+              Duration(milliseconds: 400 * attempt.clamp(1, 8)));
+        } finally {
+          _segGate.release();
         }
       }
     }
@@ -2129,6 +2160,19 @@ class DownloadService extends GetxService {
         message: '分段下载未完成（$failed/$n 段失败），分片已保留，重试会接着下',
         type: FileErrorType.ioError,
       );
+    }
+    // 合并前逐段核对：长度不对的分片不能进合并，否则出来的视频是坏的
+    for (int i = 0; i < n; i++) {
+      final start = i * segLen;
+      final end = _minInt(total - 1, start + segLen - 1);
+      final segTotal = end - start + 1;
+      final have = (await segs[i].exists()) ? await segs[i].length() : 0;
+      if (have != segTotal) {
+        throw FileSystemException(
+          message: '第 $i 段大小不符（$have / $segTotal），分片已保留待续传',
+          type: FileErrorType.ioError,
+        );
+      }
     }
 
     // ── 合并 ──
@@ -2162,7 +2206,13 @@ class DownloadService extends GetxService {
         type: FileErrorType.ioError,
       );
     }
-    if (await file.exists()) await file.delete();
+    if (await file.exists()) {
+      try {
+        await file.delete();
+      } catch (_) {
+        // 被媒体扫描/播放器占用时删不掉：直接让 rename 覆盖（Linux 允许）
+      }
+    }
     await tmp.rename(task.savePath);
     for (final s in segs) {
       try {
@@ -3447,3 +3497,28 @@ class VideoTaskDuplicateCheckResult {
   });
 }
 
+/// 计数信号量：限制全局同时活跃的分段连接数（跨任务共享）。
+class _SegSemaphore {
+  int _permits;
+  final List<Completer<void>> _waiters = [];
+
+  _SegSemaphore(this._permits);
+
+  Future<void> acquire() async {
+    if (_permits > 0) {
+      _permits--;
+      return;
+    }
+    final c = Completer<void>();
+    _waiters.add(c);
+    await c.future;
+  }
+
+  void release() {
+    if (_waiters.isNotEmpty) {
+      _waiters.removeAt(0).complete();
+    } else {
+      _permits++;
+    }
+  }
+}
