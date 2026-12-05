@@ -4,6 +4,8 @@ import 'dart:io';
 // 遮蔽 dart:io 的，判断磁盘 / 权限 / 占用类错误时必须用带前缀的那个。
 import 'dart:io' as io;
 import 'package:dio/dio.dart';
+// get 也导出 Response / RequestOptions，构造 DioException 时必须走前缀，否则名字歧义
+import 'package:dio/dio.dart' as dio_base;
 import 'package:material_ui/material_ui.dart';
 import 'package:get/get.dart';
 import 'package:i_iwara/app/models/download/download_task.model.dart';
@@ -2200,13 +2202,11 @@ class DownloadService extends GetxService {
     // 盘上接着续传（所以这里必须等所有 worker 都退干净再抛，避免退出后还有
     // 后台写入把分片和第二轮下载搅在一起）。
     if (stalled) {
-      throw DioException(
-        requestOptions: RequestOptions(path: task.url),
-        response: Response<dynamic>(
-          requestOptions: RequestOptions(path: task.url),
-          statusCode: 403,
-        ),
-        type: DioExceptionType.badResponse,
+      // 不带 response：classifyError 拿不到状态码时，badResponse 会落进
+      // serverRejected 分支，正是 isDeadLinkErrorType 认的「死链」。
+      throw dio_base.DioException(
+        requestOptions: dio_base.RequestOptions(path: task.url),
+        type: dio_base.DioExceptionType.badResponse,
         message: '分段下载卡死（90s 进度不足 512KB），按链接失效处理',
       );
     }
