@@ -416,7 +416,7 @@ class _DownloadTaskTileState extends State<DownloadTaskTile> {
 
 /// 进行中任务的那一行状态字。
 ///
-/// - 下载中：`42% · 3.1 MB/s · 剩 1:04`（总大小未知时退成 `128 MB · 3.1 MB/s`）
+/// - 下载中：`42% · 3.1 MB/s · 剩 1:04 · 2.1 GB`（末段是总大小；总大小未知时退成 `128 MB · 3.1 MB/s`）
 /// - 暂停：`暂停中 · 120 MB / 300 MB`
 /// - 等待：`等待中`
 ///
@@ -495,10 +495,17 @@ List<({String id, String text, bool countsDown})> _downloadingSegments(
         ),
         countsDown: true,
       ),
+    // 总大小：放在最后，`42% · 3.1 MB/s · 剩 1:04 · 2.1 GB`
+    if (total > 0)
+      (
+        id: 'total',
+        text: formatDownloadBytes(total),
+        countsDown: false,
+      ),
   ];
 }
 
-/// 下载中的状态行：`42% · 3.1 MB/s · 剩 1:04`，数字逐位滚动。
+/// 下载中的状态行：`42% · 3.1 MB/s · 剩 1:04 · 2.1 GB`，数字逐位滚动。
 class _RollingProgressLine extends StatelessWidget {
   const _RollingProgressLine({required this.segments, required this.color});
 
