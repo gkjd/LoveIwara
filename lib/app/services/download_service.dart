@@ -1980,18 +1980,33 @@ class DownloadService extends GetxService {
   static const int _segConnections = 16;
   static const int _segMinBytes = 6 * 1024 * 1024; // 小于 6MB 不值当分段
 
-  // 所有任务共享的并发闸门。
-  // 5 个任务 × 16 段 = 80 条连接同时打 CDN，超出它的单 IP 并发上限，
-  // 新连接会被随机重置（实测有段只下到 80KB 就断）。全局只放 12 条。
+  // 全局连接预算：所有任务加起来最多这么多条连接。
+  // 5 个任务 × 16 段 = 80 条同时打 CDN，超出它的单 IP 并发上限，新连接会被
+  // 随机重置（实测有段只下到 80KB 就断），所以按「任务数」平分这笔预算：
+  // 3 个任务 → 各 4 条。以前是无差别抢同一个闸门，实测同批里出现过一个
+  // 863KB/s、另一个只有 51KB/s 的极端不均（老任务被饿死）。
   static const int _segMaxActiveConnections = 12;
-  static final _SegSemaphore _segGate =
-      _SegSemaphore(_segMaxActiveConnections);
+
+  // 卡死看门狗：[_segStallWindowMs] 时间里本任务总进度不足 [_segStallMinBytes]，
+  // 就认为这条链路已经被 CDN 掐死（或签名链接已废），抛 403 交给外层
+  // 「强制刷新视频下载链接」那条路——它本来就有，只是以前永远轮不到它。
+  static const int _segStallWindowMs = 90000;
+  static const int _segStallMinBytes = 512 * 1024;
 
   // 单次请求最多要这么多字节：连接中途被掐也只丢这一块，
   // 下次从新的偏移继续，进度只增不减。
   static const int _segChunkBytes = 2 * 1024 * 1024;
 
   File _segFile(String savePath, int i) => File('$savePath.seg$i');
+
+  /// 分片当前长度；文件还不存在时当作 0（分片是边下边建的）。
+  Future<int> _segLength(File f) async {
+    try {
+      return await f.exists() ? await f.length() : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
 
   int _minInt(int a, int b) => a < b ? a : b;
 
@@ -2010,17 +2025,24 @@ class DownloadService extends GetxService {
     final int segLen = (total + n - 1) ~/ n;
     final segs = List<File>.generate(n, (i) => _segFile(task.savePath, i));
 
-    // 续传：各分片以磁盘实际大小为起点
-    int done = 0;
-    bool anySeg = false;
-    for (int i = 0; i < n; i++) {
+    // 每段应有的字节数（最后一段可能短一点）
+    final List<int> segTotalOf = List<int>.generate(n, (i) {
       final start = i * segLen;
       final end = _minInt(total - 1, start + segLen - 1);
-      final segTotal = end - start + 1;
-      var have = (await segs[i].exists()) ? await segs[i].length() : 0;
-      if (have > segTotal) have = 0; // 脏分片：这段重下
-      if (have > 0) anySeg = true;
-      done += have;
+      return end - start + 1;
+    });
+
+    // 续传：各分片以磁盘实际大小为起点；比应有长度还长的（旧版本重复追加）先截断
+    bool anySeg = false;
+    int done = 0;
+    for (int i = 0; i < n; i++) {
+      var h = await _segLength(segs[i]);
+      if (h > segTotalOf[i]) {
+        await segs[i].writeAsBytes(const <int>[]);
+        h = 0;
+      }
+      done += h;
+      if (h > 0) anySeg = true;
     }
     // 没有任何分片却残留半截主文件（旧版本单连接留下的）→ 清掉，避免两套数据混淆
     if (!anySeg && await file.exists()) {
@@ -2038,9 +2060,14 @@ class DownloadService extends GetxService {
       _repository.updateTask(task);
     });
 
+    // 名额按任务平分（见 _segMaxActiveConnections 注释）
+    final int quota =
+        (_segMaxActiveConnections ~/ maxConcurrentDownloads).clamp(1, n);
+    final _SegSemaphore gate = _SegSemaphore(quota);
+
     LogUtils.i(
       '分段下载开始: ${task.fileName} '
-      '${(total / 1048576).toStringAsFixed(1)}MB / $n 路'
+      '${(total / 1048576).toStringAsFixed(1)}MB / $n 段 · 本任务 $quota 条连接'
       '${done > 0 ? '（续传 ${(done / 1048576).toStringAsFixed(1)}MB）' : ''}',
       'DownloadService',
     );
@@ -2048,39 +2075,59 @@ class DownloadService extends GetxService {
     int failed = 0;
     bool cancelled = false;
     bool noRange = false;
-
     int notifyMark = 0;
+
+    // 卡死看门狗（见 _segStallWindowMs 注释）
+    bool stalled = false;
+    int stallMark = done;
+    int stallAt = DateTime.now().millisecondsSinceEpoch;
+    final Timer stallTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (nowMs - stallAt < _segStallWindowMs) return;
+      final gained = done - stallMark;
+      if (gained < _segStallMinBytes && !cancelToken.isCancelled) {
+        stalled = true;
+        LogUtils.w(
+          '分段下载卡死: ${task.fileName} '
+          '${nowMs - stallAt}ms 只下了 $gained 字节，按链接失效处理',
+          'DownloadService',
+        );
+      }
+      stallMark = done;
+      stallAt = nowMs;
+    });
 
     Future<void> one(int i) async {
       final start = i * segLen;
-      final end = _minInt(total - 1, start + segLen - 1);
-      final segTotal = end - start + 1;
+      final segTotal = segTotalOf[i];
       final f = segs[i];
+      // 连续失败次数：这一块只要有数据落地就清零。
+      // 原来的 attempt 是「循环跑了几轮」，成功也计数，等于白烧重试额度。
       int attempt = 0;
-      const int maxAttempt = 24;
+      const int maxAttempt = 12;
       while (true) {
         if (cancelToken.isCancelled) {
           cancelled = true;
           return;
         }
-        var have = (await f.exists()) ? await f.length() : 0;
+        if (stalled) return;
+        if (noRange) return;
+        var have = await _segLength(f);
         if (have > segTotal) {
           // 脏分片（旧版本重复追加留下的）：截断，这段重下
           await f.writeAsBytes(const <int>[]);
           have = 0;
         }
         if (have >= segTotal) return; // 这段齐了
-        if (noRange) return;
         if (attempt >= maxAttempt) {
           failed++;
           LogUtils.w('分段失败: ${task.fileName} 第 $i 段', 'DownloadService');
           return;
         }
-        attempt++;
         final want = _minInt(segTotal - have, _segChunkBytes);
         final from = start + have;
         final to = from + want - 1;
-        await _segGate.acquire();
+        await gate.acquire();
         try {
           final resp = await dio.get(
             task.url,
@@ -2111,7 +2158,9 @@ class DownloadService extends GetxService {
               if (cancelToken.isCancelled) break;
               await raf.writeFrom(chunk);
               done += chunk.length;
+              have += chunk.length;
               task.downloadedBytes = done;
+              attempt = 0;
               // 12 路并发时每个 chunk 都通知会打爆 UI，按 512KB 节流
               if (done - notifyMark >= 512 * 1024) {
                 notifyMark = done;
@@ -2126,19 +2175,41 @@ class DownloadService extends GetxService {
             cancelled = true;
             return;
           }
+          attempt++;
           await Future.delayed(
               Duration(milliseconds: 400 * attempt.clamp(1, 8)));
         } catch (e) {
+          attempt++;
           LogUtils.w('分段下载异常 [$i]: $e', 'DownloadService');
           await Future.delayed(
               Duration(milliseconds: 400 * attempt.clamp(1, 8)));
         } finally {
-          _segGate.release();
+          gate.release();
         }
       }
     }
 
-    await Future.wait(List<Future<void>>.generate(n, one));
+    try {
+      await Future.wait(List<Future<void>>.generate(n, one));
+    } finally {
+      stallTimer.cancel();
+    }
+
+    // 卡死 → 抛 403。classifyError 会归到 serverRejected、isDeadLinkErrorType
+    // 判定为死链，外层随即强制向 API 重新索取一份下载地址再重试；分片原样留在
+    // 盘上接着续传（所以这里必须等所有 worker 都退干净再抛，避免退出后还有
+    // 后台写入把分片和第二轮下载搅在一起）。
+    if (stalled) {
+      throw DioException(
+        requestOptions: RequestOptions(path: task.url),
+        response: Response<dynamic>(
+          requestOptions: RequestOptions(path: task.url),
+          statusCode: 403,
+        ),
+        type: DioExceptionType.badResponse,
+        message: '分段下载卡死（90s 进度不足 512KB），按链接失效处理',
+      );
+    }
 
     if (noRange) {
       // 不支持分段：清掉分片，回到单连接从头下
