@@ -27,7 +27,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "m.c.g.a.i_iwara"
+        applicationId = "m.c.g.a.i_iwara.r34v"
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
