@@ -64,7 +64,7 @@ class CommonConstants {
   static String launcherIconPath = 'assets/icon/launcher_icon_v2.png';
 
   // 网站基础URL
-  static const String iwaraBaseUrl = 'https://www.iwara.tv';
+  static const String iwaraBaseUrl = 'http://127.0.0.1:8090';
 
   // 网站domain
   static const String iwaraDomain = 'iwara.tv';
@@ -87,17 +87,17 @@ class CommonConstants {
   static const String iwaraNewsHost = 'news.iwara.tv';
 
   // api基础URL
-  static const String iwaraApiBaseUrl = 'https://apiq.iwara.tv';
+  static const String iwaraApiBaseUrl = 'http://127.0.0.1:8090';
 
   // 图片资源基础URL
-  static const String iwaraImageBaseUrl = 'https://i.iwara.tv';
+  static const String iwaraImageBaseUrl = 'http://127.0.0.1:8090';
 
   /// 文件资源基础 URL。
   ///
   /// 与 [iwaraImageBaseUrl] 是同一套存储（同一个 id/name 取回来的字节一模一样），
   /// 区别只在 WAF：`i.iwara.tv` 对**路径以视频扩展名结尾**的请求一律回 Cloudflare
   /// 的「Just a moment...」挑战页，理由与实测数据写在 `MediaFile.baseUrl` 上。
-  static const String iwaraFileBaseUrl = 'https://files.iwara.tv';
+  static const String iwaraFileBaseUrl = 'http://127.0.0.1:8090';
 
   // Iwara 标签本地化映射 —— 打包内的兜底资源（离线可用）
   static const String iwaraTagsLocalizationAsset =
