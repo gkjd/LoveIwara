@@ -27,7 +27,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "m.c.g.a.i_iwara.r34v"
+        applicationId = "m.a.g.i.c.rule34video"
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
