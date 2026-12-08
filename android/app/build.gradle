@@ -27,7 +27,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "rule34video.m.a.g.i.c"
+        applicationId = "xvideos.m.a.g.i.c"
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
