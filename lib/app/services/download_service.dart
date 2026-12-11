@@ -1604,7 +1604,9 @@ class DownloadService extends GetxService {
   // 全局连接预算：所有任务加起来最多这么多条连接。
   // 16 段 × N 个任务同时打 CDN，超出它的单 IP 并发上限，新连接会被随机重置
   // （实测有段只下到 80KB 就断），所以按「任务数」平分这笔预算。
-  static const int _segMaxActiveConnections = 12;
+  // v7：12 → 24。12 时开 8 个任务平均每任务只有 1 条连接，速度被压到单连接
+  // 水平；24 时 8 个任务各 3 条，单任务也能吃满 16 段。
+  static const int _segMaxActiveConnections = 24;
 
   // 卡死看门狗：[_segStallWindowMs] 时间里本任务总进度不足 [_segStallMinBytes]，
   // 就认为这条链路已经被 CDN 掐死（或签名链接已废），抛 403 交给外层
@@ -1697,6 +1699,9 @@ class DownloadService extends GetxService {
     bool noRange = false;
     int notifyMark = 0;
 
+    // 链接已废（403/404）：所有段都别再用旧链接空转，立刻抛出去让外层刷新。
+    bool linkDead = false;
+
     // 卡死看门狗（见 _segStallWindowMs 注释）
     bool stalled = false;
     int stallMark = done;
@@ -1731,6 +1736,7 @@ class DownloadService extends GetxService {
           return;
         }
         if (stalled) return;
+        if (linkDead) return;
         if (noRange) return;
         var have = await _segLength(f);
         if (have > segTotal) {
@@ -1795,6 +1801,14 @@ class DownloadService extends GetxService {
             cancelled = true;
             return;
           }
+          // 403 / 404 是签名失效或资源换了地址：这一段再重试 12 次也还是它，
+          // 直接整体中止，交给外层「强制刷新下载链接」重新要地址再续传。
+          final code = e.response?.statusCode;
+          if (e.type == DioExceptionType.badResponse &&
+              (code == 403 || code == 404 || code == 410)) {
+            linkDead = true;
+            return;
+          }
           attempt++;
           await Future.delayed(
               Duration(milliseconds: 400 * attempt.clamp(1, 8)));
@@ -1829,6 +1843,20 @@ class DownloadService extends GetxService {
       );
     }
 
+    if (linkDead) {
+      // 带 403：外层 classifyError 判 serverRejected → isDeadLinkError →
+      // 强制刷新视频下载地址后重试；分片原样保留，新链接接着续传。
+      throw dio_base.DioException(
+        requestOptions: dio_base.RequestOptions(path: task.url),
+        response: dio_base.Response<dynamic>(
+          requestOptions: dio_base.RequestOptions(path: task.url),
+          statusCode: 403,
+        ),
+        type: dio_base.DioExceptionType.badResponse,
+        message: '分段下载返回 403/404，按链接失效处理',
+      );
+    }
+
     if (noRange) {
       // 不支持分段：清掉分片，回到单连接从头下
       for (final s in segs) {
@@ -1845,9 +1873,12 @@ class DownloadService extends GetxService {
       return true;
     }
     if (failed > 0) {
-      throw FileSystemException(
+      // 这些段是「连接断了/没下完」，不是本地文件问题。归为网络类，卡片显示
+      // 「网络错误」，重试也走网络重试路径；此前按 ioError 归类会被错误地显示成
+      // 「文件被其他程序占用」。
+      throw NetworkException(
         message: '分段下载未完成（$failed/$n 段失败），分片已保留，重试会接着下',
-        type: FileErrorType.ioError,
+        type: NetworkErrorType.timeout,
       );
     }
 
@@ -1903,7 +1934,20 @@ class DownloadService extends GetxService {
         // 被媒体扫描/播放器占用时删不掉：直接让 rename 覆盖（Linux 允许）
       }
     }
-    await tmp.rename(task.savePath);
+    // 目标文件可能正被媒体扫描/相册索引打开：rename 偶发 EBUSY，重试几次再放弃。
+    for (var i = 0; ; i++) {
+      try {
+        await tmp.rename(task.savePath);
+        break;
+      } catch (e) {
+        if (i >= 3) rethrow;
+        LogUtils.w(
+          '合并后的文件改名失败（${i + 1}/3），1 秒后重试: $e',
+          'DownloadService',
+        );
+        await Future.delayed(const Duration(seconds: 1));
+      }
+    }
     for (final s in segs) {
       try {
         if (await s.exists()) await s.delete();
