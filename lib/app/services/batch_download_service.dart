@@ -285,7 +285,9 @@ class BatchDownloadService extends GetxService {
     );
     targetSource ??= _selectBestAvailableQuality(sources, quality);
 
-    if (targetSource == null || targetSource.download == null) {
+    // v6：部分源只有 view、没有 download（官网网页仍能下）。按 view 兜底。
+    final targetDownloadUrl = targetSource?.download ?? targetSource?.view;
+    if (targetSource == null || targetDownloadUrl == null) {
       throw Exception(slang.t.download.batchDownload.reasonNoSource);
     }
 
@@ -308,7 +310,7 @@ class BatchDownloadService extends GetxService {
     final savePath = await _downloadPathService.getVideoDownloadPathForBatch(
       video: videoInfo,
       quality: targetSource.name ?? quality,
-      downloadUrl: targetSource.download!,
+      downloadUrl: targetDownloadUrl,
     );
 
     if (savePath == null) {
@@ -330,7 +332,7 @@ class BatchDownloadService extends GetxService {
     );
 
     final task = DownloadTask(
-      url: targetSource.download!,
+      url: targetDownloadUrl,
       savePath: savePath,
       fileName: '${videoInfo.title ?? 'video'}_${targetSource.name}.mp4',
       supportsRange: true,
@@ -361,7 +363,9 @@ class BatchDownloadService extends GetxService {
       final source = sources.firstWhereOrNull(
         (s) => s.name?.toLowerCase() == priorityList[index],
       );
-      return (source != null && source.download != null) ? source : null;
+      return (source != null && (source.download ?? source.view) != null)
+          ? source
+          : null;
     }
 
     // 找到首选清晰度在优先级列表中的位置
@@ -390,7 +394,7 @@ class BatchDownloadService extends GetxService {
     }
 
     // 最后返回第一个有下载链接的源
-    return sources.firstWhereOrNull((s) => s.download != null);
+    return sources.firstWhereOrNull((s) => (s.download ?? s.view) != null);
   }
 
   /// 批量下载图库入口

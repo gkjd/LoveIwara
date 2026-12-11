@@ -336,8 +336,11 @@ Future<void> _downloadVideoWithSource(
 }) async {
   final t = slang.Translations.of(context);
 
-  if (source.download == null) {
-    LogUtils.w('所选质量没有下载链接', 'MediaDownloadLauncher');
+  // v6：部分视频的源清单只有 view、没有 download（官网网页仍能下载——网页
+  // 播放/下载用的是同一个 mp4 直链）。这里按 view 兜底，实在都没有才报错。
+  final downloadUrl = source.download ?? source.view;
+  if (downloadUrl == null) {
+    LogUtils.w('所选质量既没有下载链接也没有播放链接', 'MediaDownloadLauncher');
     showAppToast(t.videoDetail.noDownloadUrl, type: AppToastType.error);
     return;
   }
@@ -379,7 +382,7 @@ Future<void> _downloadVideoWithSource(
             user: video.user,
           ),
           quality: source.name ?? 'unknown',
-          downloadUrl: source.download ?? 'unknown',
+          downloadUrl: downloadUrl,
         );
     if (savePath == null) {
       LogUtils.d('用户取消了下载操作', 'MediaDownloadLauncher');
@@ -388,7 +391,7 @@ Future<void> _downloadVideoWithSource(
     }
 
     final task = DownloadTask(
-      url: source.download!,
+      url: downloadUrl,
       savePath: savePath,
       fileName: '${video.title ?? 'video'}_${source.name}.mp4',
       supportsRange: true,

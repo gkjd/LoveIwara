@@ -91,8 +91,12 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final current =
-        ((configService[ConfigKey.MAX_CONCURRENT_DOWNLOADS] as int?) ?? 3)
-            .clamp(1, 5);
+        ((configService[ConfigKey.MAX_CONCURRENT_DOWNLOADS] as int?) ??
+                DownloadService.defaultConcurrentDownloads)
+            .clamp(
+              DownloadService.minConcurrentDownloads,
+              DownloadService.maxConcurrentDownloadsLimit,
+            );
     return GlassSettingSection(
       title: t.download.location.behaviorSection,
       children: [
@@ -136,9 +140,11 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
               ),
               GlassSlider(
                 value: current.toDouble(),
-                min: 1,
-                max: 5,
-                divisions: 4,
+                min: DownloadService.minConcurrentDownloads.toDouble(),
+                max: DownloadService.maxConcurrentDownloadsLimit.toDouble(),
+                divisions:
+                    DownloadService.maxConcurrentDownloadsLimit -
+                    DownloadService.minConcurrentDownloads,
                 label: '$current',
                 onChanged: (value) {
                   setState(() {

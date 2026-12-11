@@ -1878,20 +1878,9 @@ class _DownloadTaskListPageState extends State<DownloadTaskListPage> {
                 ),
               ],
             ),
-          if (missing.isNotEmpty)
-            DownloadNotice(
-              signature: sig('missing', missing),
-              icon: Icons.broken_image_outlined,
-              iconColor: cs.error,
-              message: t.notice.missing(count: missing.length),
-              actions: [
-                DownloadNoticeAction(
-                  label: t.notice.handle,
-                  emphasized: true,
-                  onPressed: () => startMissingCleanup(),
-                ),
-              ],
-            ),
+          // 「N 项已下载内容的文件不见了」这条提示已按用户要求移除：
+          // 用户会把下载目录里的子文件夹自己挪走，每次启动都弹这条太吵。
+          // 文件健康检查本身仍保留（不影响定位/清理能力）。
           if (outside.isNotEmpty && _canMigrateToCurrentDir)
             DownloadNotice(
               signature: sig('outside', outside),

@@ -251,9 +251,29 @@ class DownloadKeepAlive {
     if (downloading.isNotEmpty) {
       final first = downloading.first;
       final fraction = _fractionOf(first);
-      text = fraction == null
-          ? _displayName(first)
-          : '${_displayName(first)} · ${(fraction * 100).floor()}%';
+      // 文本行：`文件名 · 61% · 1.7 MB/s · 剩 12:30`
+      // 速度与剩余时间按「所有正在下载的任务加起来」算：熄屏 / 在别的应用里时，
+      // 只看这一行就知道还要多久。文件名截到 18 字，免得数字被挤成省略号。
+      final parts = <String>[_shortName(_displayName(first))];
+      if (fraction != null) parts.add('${(fraction * 100).floor()}%');
+      var speedSum = 0;
+      var leftSum = 0;
+      for (final task in downloading) {
+        if (task.speed > 0) speedSum += task.speed;
+        final left = task.totalBytes - task.downloadedBytes;
+        if (left > 0) leftSum += left;
+      }
+      if (speedSum > 0) {
+        parts.add('${_formatDownloadBytes(speedSum)}/s');
+        if (leftSum > 0) {
+          parts.add(
+            slang.t.download.remainingTime(
+              time: _formatEta((leftSum / speedSum).ceil()),
+            ),
+          );
+        }
+      }
+      text = parts.join(' · ');
     }
 
     // 总进度：各条已知进度的平均值；一条都不知道总量就显示不确定进度条。
@@ -283,6 +303,34 @@ class DownloadKeepAlive {
     final title = task.extData?.data['title'];
     if (title is String && title.trim().isNotEmpty) return title.trim();
     return task.fileName;
+  }
+
+  /// 文件名太长会把后面的速度 / 剩余时间挤成省略号。
+  static String _shortName(String name) =>
+      name.length <= 18 ? name : '${name.substring(0, 17)}…';
+
+  /// 字节数展示：≥10 取整，否则留一位小数（`3.1 MB`、`305 MB`）。
+  /// 与下载列表卡片里的 formatDownloadBytes 用同一套写法，两处显示才一致。
+  static String _formatDownloadBytes(num bytes) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    var size = bytes.toDouble();
+    var unit = 0;
+    while (size >= 1024 && unit < units.length - 1) {
+      size /= 1024;
+      unit++;
+    }
+    final text = size >= 10 || unit == 0
+        ? size.round().toString()
+        : size.toStringAsFixed(1);
+    return '$text ${units[unit]}';
+  }
+
+  static String _formatEta(int seconds) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    final h = seconds ~/ 3600;
+    final m = (seconds % 3600) ~/ 60;
+    final s = seconds % 60;
+    return h > 0 ? '$h:${two(m)}:${two(s)}' : '$m:${two(s)}';
   }
 
   Future<bool?> _invoke(String method, [Map<String, Object?>? args]) async {

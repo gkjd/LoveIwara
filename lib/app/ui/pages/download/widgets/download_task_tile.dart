@@ -497,6 +497,9 @@ List<({String id, String text, bool countsDown})> _downloadingSegments(
         ),
         countsDown: true,
       ),
+    // 总大小：放在最后，`42% · 3.1 MB/s · 剩 1:04 · 2.1 GB`
+    if (total > 0)
+      (id: 'total', text: formatDownloadBytes(total), countsDown: false),
   ];
 }
 

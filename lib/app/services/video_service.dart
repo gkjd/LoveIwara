@@ -376,7 +376,8 @@ class VideoService extends GetxService {
       if (source == null) {
         return null;
       }
-      return source.download;
+      // v6：只有 view 的源也按 view 兜底（官网网页同样用这个直链能下载）。
+      return source.download ?? source.view;
     } catch (e) {
       LogUtils.e('获取视频下载链接失败', tag: 'VideoService', error: e);
       return null;
