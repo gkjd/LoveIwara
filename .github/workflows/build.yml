@@ -56,5 +56,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: loveiwara-apk
-          path: build/app/outputs/flutter-apk/*.apk
+          # 只收 arm64：手机只用这一档。之前收 *.apk 会把 4 个 ABI（52+14+64+15MB）
+          # 全打进 artifact，下载端要多花两倍多时间。
+          path: build/app/outputs/flutter-apk/app-arm64-v8a-standard-release.apk
           retention-days: 7
