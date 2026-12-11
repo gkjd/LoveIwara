@@ -1687,6 +1687,19 @@ class DownloadService extends GetxService {
         (_segMaxActiveConnections ~/ maxConcurrentDownloads).clamp(1, n);
     final _SegSemaphore gate = _SegSemaphore(quota);
 
+    // 每段请求单独挂一个 CancelToken：看门狗检测到卡死时靠它**真正打断**
+    // 已经建好、但服务器一直不回数据的连接（dio 的 receiveTimeout 对流式响应
+    // 不可靠，连接挂着就永远不结束，任务会一直停在「下载中 0 速度」）。
+    // 用户点暂停/删除时主 token 取消，这里也要联动取消。
+    final CancelToken segCancel = CancelToken();
+    if (cancelToken.isCancelled) {
+      segCancel.cancel('task cancelled');
+    } else {
+      cancelToken.whenCancel.then((_) {
+        if (!segCancel.isCancelled) segCancel.cancel('task cancelled');
+      });
+    }
+
     LogUtils.i(
       '分段下载开始: ${task.fileName} '
       '${(total / 1048576).toStringAsFixed(1)}MB / $n 段 · 本任务 $quota 条连接'
@@ -1712,6 +1725,8 @@ class DownloadService extends GetxService {
       final gained = done - stallMark;
       if (gained < _segStallMinBytes && !cancelToken.isCancelled) {
         stalled = true;
+        // 打断所有挂着的段连接，让 worker 立刻退出（否则 await for 会一直等）。
+        if (!segCancel.isCancelled) segCancel.cancel('stalled');
         LogUtils.w(
           '分段下载卡死: ${task.fileName} '
           '${nowMs - stallAt}ms 只下了 $gained 字节，按链接失效处理',
@@ -1757,7 +1772,7 @@ class DownloadService extends GetxService {
         try {
           final resp = await dio.get(
             task.url,
-            cancelToken: cancelToken,
+            cancelToken: segCancel,
             options: Options(
               responseType: ResponseType.stream,
               followRedirects: true,
@@ -1798,7 +1813,8 @@ class DownloadService extends GetxService {
           }
         } on DioException catch (e) {
           if (e.type == DioExceptionType.cancel) {
-            cancelled = true;
+            // 主任务被暂停/删除 → 记取消；看门狗打断 → stalled 已置位，直接退。
+            if (cancelToken.isCancelled) cancelled = true;
             return;
           }
           // 403 / 404 是签名失效或资源换了地址：这一段再重试 12 次也还是它，
