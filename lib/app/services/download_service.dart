@@ -1255,11 +1255,14 @@ class DownloadService extends GetxService {
       const maxRetries = 3;
       const retryDelay = Duration(milliseconds: 300);
       final deleteTargetType = FileSystemEntity.typeSync(task.savePath);
+      final bool safeToDelete =
+          deleteFiles &&
+          await _isSafeDeleteTargetForTask(task, deleteTargetType);
 
       if (!deleteFiles) {
         LogUtils.i('只删记录、保留磁盘文件: ${task.savePath}', 'DownloadService');
         isDeleteSuccess = true;
-      } else if (!await _isSafeDeleteTargetForTask(task, deleteTargetType)) {
+      } else if (!safeToDelete) {
         LogUtils.e('拒绝删除不安全的下载目标: ${task.savePath}', tag: 'DownloadService');
         if (!ignoreFileDeleteError) {
           if (!silent) {
@@ -1359,6 +1362,12 @@ class DownloadService extends GetxService {
         }
       }
 
+      // 删完主文件，再把分段下载/合并留下的伴生文件一起删掉：
+      // 只删 .mp4 不删 .seg 的话，用户重新下载会续传旧分片，又卡在同一个位置。
+      if (safeToDelete) {
+        await _deleteDownloadCompanionFiles(task.savePath);
+      }
+
       if (!isDeleteSuccess && !ignoreFileDeleteError) {
         LogUtils.e('删除文件失败: ${task.savePath}', tag: 'DownloadService');
         if (!silent) {
@@ -1387,6 +1396,29 @@ class DownloadService extends GetxService {
       // 删掉的若是正在下载的那条，它占的并发位空出来了，让排队的接上
       // （批量删除期间队列被按住，这里是空操作，由批量入口统一推进）。
       _processQueue();
+    }
+  }
+
+  /// 删除分段下载/合并过程留下的伴生文件：`<savePath>.seg<N>`、`<savePath>.merging`。
+  ///
+  /// 删任务时漏掉它们，用户重新下载会续传这些旧分片——旧分片里一旦混了坏数据，
+  /// 就会反复卡在同一个位置。所以「删除任务并删文件」= 主文件 + 伴生文件一起删。
+  Future<void> _deleteDownloadCompanionFiles(String savePath) async {
+    try {
+      final dir = File(savePath).parent;
+      if (!await dir.exists()) return;
+      final base = path_lib.basename(savePath);
+      final segPattern = RegExp('^${RegExp.escape(base)}\\.seg\\d+\$');
+      await for (final entity in dir.list(followLinks: false)) {
+        final name = path_lib.basename(entity.path);
+        if (name == '$base.merging' || segPattern.hasMatch(name)) {
+          try {
+            await entity.delete(recursive: true);
+          } catch (_) {}
+        }
+      }
+    } catch (e) {
+      LogUtils.w('清理分段伴生文件失败: $savePath ($e)', 'DownloadService');
     }
   }
 
