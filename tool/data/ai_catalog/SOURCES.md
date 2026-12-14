@@ -10,9 +10,9 @@
 | 包 | `packages/provider-registry` |
 | 取用的文件 | `data/providers.json`、`data/models.json` |
 | 许可 | **MIT**（见下） |
-| 本次抓取的 commit | `dd94db8d20b005f35a7f2a1c1086f2600d2d07b7`（2026-12-06） |
-| `providers.json` version | `838dd44dfad6e333` |
-| `models.json` version | `1121b27f7dcbe7d2` |
+| 本次抓取的 commit | `1a314463acf1a2b8afcfff7fe984829ce633f020`（2026-12-14） |
+| `providers.json` version | `62fc3b9b203e6d18` |
+| `models.json` version | `912addba5def4fc4` |
 
 ## ⚠️ 许可要点
 
