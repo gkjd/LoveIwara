@@ -79,6 +79,71 @@ class ContentBlockService extends GetxService {
 
   // ----------------------------- 匹配 -----------------------------
 
+  // ----------------------------- 内置违禁词 -----------------------------
+  // 用户 2026-12-16 定：与 JM 本地同一套违禁词（另加「跳舞 / 舞蹈」）。
+  // 纯内置、不进规则列表、不在设置页显示：标题或 iwara 标签 id 命中就
+  // 当作屏蔽处理（卡片仍是磨砂遮罩 + 「显示」可揭晓，同用户自定义规则）。
+  static final RegExp _builtinCjkRe = RegExp(
+    r'扶她|扶他|ふたなり|雙性|双性|肛交|アナル|百合|レズ|レズビアン|男同|ゲイ|ホモ|同志|'
+    r'兽交|兽奸|獸交|獣姦|獣交|人獣|人獸|人马|人馬|马交|馬交|馬姦|犬交|狗交|犬姦|狗姦|'
+    r'福瑞|獸人|兽人|跨性别|變性|变性|跳舞|舞蹈|ダンス',
+  );
+  // 英文按“整个词”匹配（anal 不会命中 analysis/canal；bl 不会命中 black），
+  // 前缀变体（lesbi* / beast* / zoophil* / lgbt* / danc* 等）一起覆盖。
+  static const String _builtinWords =
+      'futa|futas|futanari|futanaris|futadom|anal|anals|'
+      'lesbi[a-z]*|lesbo|yuri|'
+      'beast[a-z]*|bestial[a-z]*|zoophil[a-z]*|horse|horses|stallion|stallions|equine|'
+      'gay|gays|gaysex|yaoi|bara|bl|'
+      'furry|furries|fursuit|fursuits|anthro|anthropomorphic|kemono|'
+      'lgbt[a-z]*|pride|queer|transgender|transsexual|nonbinary|non-binary|enby|'
+      'dragqueen|dragqueens|comingout|danc[a-z]*';
+  static final RegExp _builtinWordRe = RegExp(
+    '(^|[^a-z])($_builtinWords)([^a-z]|\$)',
+    caseSensitive: false,
+  );
+
+  BlockMatch? _checkBuiltin({String? title, Iterable<String>? tagIds}) {
+    final t = title?.trim() ?? '';
+    if (t.isNotEmpty) {
+      final cjk = _builtinCjkRe.firstMatch(t);
+      final word = cjk == null ? _builtinWordRe.firstMatch(t) : null;
+      if (cjk != null || word != null) {
+        final hit = cjk != null
+            ? cjk.group(0)!
+            : (word!.group(2) ?? word.group(0)!);
+        return BlockMatch(
+          BlockRule(
+            id: 'builtin:title',
+            type: BlockRuleType.keyword,
+            value: hit,
+            label: '内置违禁词',
+            createdAt: 0,
+          ),
+        );
+      }
+    }
+    if (tagIds != null) {
+      for (final raw in tagIds) {
+        final id = raw.trim();
+        if (id.isEmpty) continue;
+        if (_builtinCjkRe.hasMatch(id) ||
+            _builtinWordRe.hasMatch(id.toLowerCase())) {
+          return BlockMatch(
+            BlockRule(
+              id: 'builtin:tag:${id.toLowerCase()}',
+              type: BlockRuleType.tag,
+              value: id,
+              label: '内置违禁词',
+              createdAt: 0,
+            ),
+          );
+        }
+      }
+    }
+    return null;
+  }
+
   /// 检查给定标题 / 作者 ID / 标签是否命中任一启用的规则。命中返回首条 [BlockMatch]，否则 null。
   ///
   /// [tagIds] 是媒体所带标签的原始 key，大小写不敏感地与标签规则比对。
@@ -87,7 +152,10 @@ class ContentBlockService extends GetxService {
     String? authorId,
     Iterable<String>? tagIds,
   }) {
-    if (rules.isEmpty) return null;
+    if (rules.isEmpty) {
+      // 没配用户规则也要过一遍内置违禁词（2026-12-16）
+      return _checkBuiltin(title: title, tagIds: tagIds);
+    }
     final normalizedTitle = title?.trim() ?? '';
     // 只有真碰到标签规则才建集合，绝大多数卡片（没配标签规则）零开销。
     Set<String>? tagSet;
@@ -122,7 +190,8 @@ class ContentBlockService extends GetxService {
           break;
       }
     }
-    return null;
+    // 用户规则没命中 → 再过一遍内置违禁词
+    return _checkBuiltin(title: title, tagIds: tagIds);
   }
 
   bool _matchKeyword(String title, BlockRule rule) {

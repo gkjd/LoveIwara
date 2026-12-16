@@ -110,6 +110,46 @@ void main() {
     expect(service.check(title: 'whatever', authorId: 'x'), isNull);
   });
 
+  group('built-in banned words', () {
+    test('blocks CJK / Japanese keywords in title even without user rules', () {
+      expect(service.check(title: '扶她合集'), isNotNull);
+      expect(service.check(title: 'ふたなり'), isNotNull);
+      expect(service.check(title: '兽人 合集'), isNotNull);
+      expect(service.check(title: '舞蹈教学'), isNotNull);
+      expect(service.check(title: '普通视频标题'), isNull);
+    });
+
+    test('matches English words on word boundaries, not substrings', () {
+      expect(service.check(title: 'Anal play'), isNotNull);
+      expect(service.check(title: 'canal analysis'), isNull);
+      expect(service.check(title: 'Dancing lesson'), isNotNull);
+      expect(service.check(title: 'BL only'), isNotNull);
+      expect(service.check(title: 'black cat'), isNull);
+    });
+
+    test('matches iwara tag ids', () {
+      final m = service.check(title: 'clean', tagIds: ['futanari']);
+      expect(m, isNotNull);
+      expect(m!.rule.type, BlockRuleType.tag);
+      expect(m.rule.value, 'futanari');
+      expect(service.check(title: 'clean', tagIds: ['yuri']), isNotNull);
+      expect(service.check(title: 'clean', tagIds: ['furry']), isNotNull);
+      expect(service.check(title: 'clean', tagIds: ['dancing']), isNotNull);
+      expect(service.check(title: 'clean', tagIds: ['tutorial']), isNull);
+    });
+
+    test('user rules still take priority over built-in', () {
+      service.rules.assignAll([_rule(BlockRuleType.keyword, 'Spam')]);
+      final m = service.check(title: 'Spam 扶她');
+      expect(m, isNotNull);
+      expect(m!.rule.value, 'Spam');
+    });
+
+    test('女同字面 not in built-in list (user 2026-12-16)', () {
+      expect(service.check(title: '女同'), isNull);
+    });
+  });
+
   test('blockUser helper would target the user id', () {
     // 仅校验 User 字段读取路径（不触发持久化）。
     final user = User(id: 'u1', name: 'Alice', username: 'alice');
