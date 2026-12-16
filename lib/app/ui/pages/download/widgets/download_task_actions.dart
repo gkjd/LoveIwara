@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:open_file/open_file.dart';
 import 'package:path/path.dart' as p;
+import 'package:url_launcher/url_launcher.dart';
 
+import 'package:i_iwara/common/constants.dart';
 import 'package:i_iwara/app/models/download/download_task.model.dart'
     hide FileSystemException;
 import 'package:i_iwara/app/models/download/download_task_ext_data.model.dart';
@@ -64,6 +66,9 @@ enum DownloadAction {
   /// 桌面：在文件管理器里定位。
   revealInFolder,
   copyLink,
+
+  /// 原页面交给外部浏览器打开（下载队列里下不动时的兜底出口）。
+  openInBrowser,
 
   /// 在线详情页（视频详情 / 图库详情）。
   viewOnline,
@@ -161,6 +166,8 @@ class DownloadActionResolver {
           downloadTaskKind(single) != DownloadTaskKind.gallery &&
           single.url.isNotEmpty)
         DownloadAction.copyLink,
+      if (single != null && onlineMediaIdOf(single) != null)
+        DownloadAction.openInBrowser,
       if (single != null && onlineMediaIdOf(single) != null)
         DownloadAction.viewOnline,
       if (single != null) DownloadAction.detail,
@@ -261,6 +268,7 @@ IconData downloadActionIcon(DownloadAction action, {DownloadTask? task}) {
     DownloadAction.categorize => Icons.label_outline,
     DownloadAction.revealInFolder => Icons.folder_open,
     DownloadAction.copyLink => Icons.link,
+    DownloadAction.openInBrowser => Icons.open_in_browser,
     DownloadAction.viewOnline => Icons.public,
     DownloadAction.detail => Icons.info_outline,
     DownloadAction.deleteInterpolated => Icons.auto_delete_outlined,
@@ -286,6 +294,7 @@ String downloadActionLabel(DownloadAction action, {DownloadTask? task}) {
     DownloadAction.categorize => t.actions.categorize,
     DownloadAction.revealInFolder => t.showInFolder,
     DownloadAction.copyLink => t.copyDownloadUrl,
+    DownloadAction.openInBrowser => slang.t.videoDetail.openInBrowser,
     DownloadAction.viewOnline =>
       task != null && downloadTaskKind(task) == DownloadTaskKind.gallery
           ? t.viewGalleryDetail
@@ -313,6 +322,7 @@ int _groupOf(DownloadAction action) => switch (action) {
   DownloadAction.categorize ||
   DownloadAction.revealInFolder => 1,
   DownloadAction.copyLink ||
+  DownloadAction.openInBrowser ||
   DownloadAction.viewOnline ||
   DownloadAction.detail => 2,
   DownloadAction.deleteInterpolated || DownloadAction.delete => 3,
@@ -495,6 +505,9 @@ Future<bool> runDownloadAction(
       if (single == null) return false;
       await copyDownloadLink(single);
       return true;
+    case DownloadAction.openInBrowser:
+      if (single == null) return false;
+      return openDownloadTaskInBrowser(single);
     case DownloadAction.viewOnline:
       if (single == null) return false;
       final onViewOnline = handlers.onViewOnline;
@@ -585,6 +598,34 @@ Future<void> copyDownloadLink(DownloadTask task) async {
   } catch (e) {
     showAppToast(t.errors.copyDownloadUrlFailed, type: AppToastType.error);
   }
+}
+
+/// 在外部浏览器里打开这条任务对应的原页面（视频页 / 图库页）。
+///
+/// 下载任务里存的 `url` 是带签名、会过期的 CDN 直链，下不动时在 App 里再怎么
+/// 重试都可能没用；这里给一个出口，直接跳官网原页面，用户可以在浏览器里登录
+/// 后自己下载。视频 / 图库 id 从 extData 里取（没有 id 的老数据不出现该动作）。
+Future<bool> openDownloadTaskInBrowser(DownloadTask task) async {
+  final id = onlineMediaIdOf(task);
+  if (id == null) return false;
+  final page = downloadTaskKind(task) == DownloadTaskKind.gallery
+      ? 'image'
+      : 'video';
+  final uri = Uri.parse('${CommonConstants.iwaraBaseUrl}/$page/$id');
+  try {
+    final launched = await launchUrl(
+      uri,
+      mode: LaunchMode.externalApplication,
+    );
+    if (launched) return true;
+  } catch (e) {
+    LogUtils.e('打开浏览器失败: $uri', tag: _tag, error: e);
+  }
+  showAppToast(
+    slang.t.linkInputDialog.browserOpenFailed,
+    type: AppToastType.error,
+  );
+  return false;
 }
 
 // -----------------------------------------------------------------------------

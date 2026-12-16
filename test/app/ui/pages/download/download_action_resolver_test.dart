@@ -95,12 +95,29 @@ void main() {
     final actions = _resolve({video});
     expect(actions.first, DownloadAction.open);
     expect(actions, contains(DownloadAction.openWith));
+    expect(actions, contains(DownloadAction.openInBrowser));
     expect(actions, contains(DownloadAction.viewOnline));
 
     final two = _resolve({video, _task('b', DownloadStatus.completed)});
     expect(two, isNot(contains(DownloadAction.open)));
     expect(two, isNot(contains(DownloadAction.detail)));
     expect(two, isNot(contains(DownloadAction.copyLink)));
+    expect(two, isNot(contains(DownloadAction.openInBrowser)));
+  });
+
+  test('下载失败的任务也能从菜单跳浏览器打开原页面', () {
+    for (final type in DownloadTaskExtDataType.values) {
+      final failed = _task(
+        't',
+        DownloadStatus.failed,
+        type: type,
+        data: {'id': 'media-id'},
+      );
+      expect(_resolve({failed}), contains(DownloadAction.openInBrowser));
+    }
+    // 没有媒体 id 的老任务没有可打开的原页面。
+    final legacy = _task('old', DownloadStatus.failed);
+    expect(_resolve({legacy}), isNot(contains(DownloadAction.openInBrowser)));
   });
 
   test('在文件夹中显示：仅桌面、单条；图库下载中也可以', () {
