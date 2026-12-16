@@ -115,6 +115,7 @@ void main() {
       expect(service.check(title: '扶她合集'), isNotNull);
       expect(service.check(title: 'ふたなり'), isNotNull);
       expect(service.check(title: '兽人 合集'), isNotNull);
+      expect(service.check(title: '女同合集'), isNotNull);
       expect(service.check(title: '舞蹈教学'), isNotNull);
       expect(service.check(title: '普通视频标题'), isNull);
     });
@@ -145,9 +146,6 @@ void main() {
       expect(m!.rule.value, 'Spam');
     });
 
-    test('女同字面 not in built-in list (user 2026-12-16)', () {
-      expect(service.check(title: '女同'), isNull);
-    });
   });
 
   test('blockUser helper would target the user id', () {
