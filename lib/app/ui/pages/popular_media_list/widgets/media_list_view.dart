@@ -7,7 +7,10 @@ import 'package:i_iwara/app/ui/widgets/loading_content_transition.dart';
 import 'package:get/get.dart';
 import 'package:i_iwara/utils/rx_ever.dart';
 import 'package:i_iwara/app/services/config_service.dart';
+import 'package:i_iwara/app/services/content_block_service.dart';
 import 'package:i_iwara/app/ui/widgets/app_toast.dart';
+import 'package:i_iwara/app/models/video.model.dart';
+import 'package:i_iwara/app/models/image.model.dart';
 import 'package:i_iwara/common/constants.dart' show CommonConstants;
 import 'package:i_iwara/utils/logger_utils.dart' show LogUtils;
 import 'package:loading_more_list/loading_more_list.dart';
@@ -96,7 +99,7 @@ abstract class ExtendedLoadingMoreBase<T> extends LoadingMoreBase<T>
       }
 
       requestTotalCount = extractTotalCount(response);
-      return extractDataList(response);
+      return _filterHiddenBlocked(extractDataList(response));
     } on StalePageLoadException {
       rethrow;
     } catch (e) {
@@ -109,6 +112,37 @@ abstract class ExtendedLoadingMoreBase<T> extends LoadingMoreBase<T>
       logError('加载分页数据失败', e);
       rethrow;
     }
+  }
+
+  /// 屏蔽命中的视频 / 图库在列表里直接不显示（用户 2026-12-16）：
+  /// 在数据层就筛掉，不占瀑布流格子、不进多选/全选。
+  List<T> _filterHiddenBlocked(List<T> items) {
+    if (items.isEmpty || !Get.isRegistered<ContentBlockService>()) {
+      return items;
+    }
+    final svc = Get.find<ContentBlockService>();
+    bool isBlocked(T item) {
+      if (item is Video) {
+        return svc.check(
+              title: item.title,
+              authorId: item.user?.id,
+              tagIds: item.tags?.map((t) => t.id),
+            ) !=
+            null;
+      }
+      if (item is ImageModel) {
+        return svc.check(
+              title: item.title,
+              authorId: item.user?.id,
+              tagIds: item.tags.map((t) => t.id),
+            ) !=
+            null;
+      }
+      return false;
+    }
+
+    if (!items.any(isBlocked)) return items; // 快路径：全是正常条目
+    return items.where((e) => !isBlocked(e)).toList();
   }
 
   // 统一实现的无限滚动数据加载方法

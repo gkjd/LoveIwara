@@ -145,15 +145,12 @@ void main() {
       expect(m, isNotNull);
       expect(m!.rule.value, 'Spam');
     });
-
   });
 
   test('blockUser helper would target the user id', () {
     // 仅校验 User 字段读取路径（不触发持久化）。
     final user = User(id: 'u1', name: 'Alice', username: 'alice');
-    service.rules.assignAll([
-      _rule(BlockRuleType.userId, user.id),
-    ]);
+    service.rules.assignAll([_rule(BlockRuleType.userId, user.id)]);
     expect(service.isUserBlocked(user.id), isTrue);
   });
 }

@@ -10,7 +10,6 @@ import 'package:i_iwara/app/models/image.model.dart';
 import 'package:i_iwara/app/models/playback_queue.dart';
 import 'package:i_iwara/app/services/app_service.dart';
 import 'package:i_iwara/app/services/content_block_service.dart';
-import 'package:i_iwara/app/ui/pages/popular_media_list/widgets/blocked_media_card_placeholder.dart';
 import 'package:i_iwara/app/ui/widgets/base_card_list_item_widget.dart'
     show BaseTag;
 import 'package:i_iwara/i18n/strings.g.dart' as slang;
@@ -76,7 +75,6 @@ class _ImageModelCardListItemWidgetState
   static const double _titleHeight = _titleFontSize * _titleLineHeight * 2;
 
   bool _isHovering = false;
-  bool _revealed = false;
   static const Duration _hoverAnimationDuration = Duration(milliseconds: 220);
 
   @override
@@ -157,9 +155,7 @@ class _ImageModelCardListItemWidgetState
   }
 
   Widget _buildBlockAware(BuildContext context) {
-    if (widget.disableBlock ||
-        widget.isMultiSelectMode ||
-        !Get.isRegistered<ContentBlockService>()) {
+    if (widget.disableBlock || !Get.isRegistered<ContentBlockService>()) {
       return _buildCard(context);
     }
     return Obx(() {
@@ -168,34 +164,13 @@ class _ImageModelCardListItemWidgetState
         authorId: widget.imageModel.user?.id,
         tagIds: widget.imageModel.tags.map((tag) => tag.id),
       );
-      // 未被屏蔽且未经历过揭示：直接走快路径渲染普通卡片，
-      // 避免为绝大多数正常卡片挂载 Stack + IgnorePointer + BlockedMediaOverlayFade
-      // 及其常驻的 AnimationController
-      if (match == null && !_revealed) {
-        return _buildCard(context);
-      }
-      final blocked = match != null && !_revealed;
-      // 真实卡片与磨砂遮罩同时常驻，遮罩以淡入淡出 + 缩放过渡显隐，
-      // 保证与普通卡片完全等高，同时避免揭示/重新屏蔽时的瞬间硬切。
-      return Stack(
-        children: [
-          IgnorePointer(
-            ignoring: blocked,
-            child: _buildCard(context, showReblock: match != null && !blocked),
-          ),
-          Positioned.fill(
-            child: BlockedMediaOverlayFade(
-              match: match,
-              visible: blocked,
-              onReveal: () => setState(() => _revealed = true),
-            ),
-          ),
-        ],
-      );
+      // 用户 2026-12-16 要求：命中屏蔽的卡片直接不显示（不再显示「已屏蔽」占位/磨砂遮罩）
+      if (match != null) return const SizedBox.shrink();
+      return _buildCard(context);
     });
   }
 
-  Widget _buildCard(BuildContext context, {bool showReblock = false}) {
+  Widget _buildCard(BuildContext context) {
     final theme = Theme.of(context);
     final radius = BorderRadius.circular(14);
     final titleStyle = theme.textTheme.titleMedium?.copyWith(
@@ -255,8 +230,6 @@ class _ImageModelCardListItemWidgetState
                   imageModel: widget.imageModel,
                   width: widget.width,
                   isHovering: showHoverState,
-                  reblockVisible: showReblock,
-                  onReblock: () => setState(() => _revealed = false),
                 ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(10, 10, 10, 9),
@@ -373,15 +346,11 @@ class _Thumbnail extends StatelessWidget {
   final double width;
 
   final bool isHovering;
-  final bool reblockVisible;
-  final VoidCallback onReblock;
 
   const _Thumbnail({
     required this.imageModel,
     required this.width,
     required this.isHovering,
-    required this.reblockVisible,
-    required this.onReblock,
   });
 
   @override
@@ -405,14 +374,10 @@ class _Thumbnail extends StatelessWidget {
               errorWidget: (context, url, error) => _buildErrorPlaceholder(),
             ),
             ..._buildTags(context),
-            // 播放量 / 评论数聚成一组压在右上角；「重新屏蔽」占同一个槽位，
-            // 它出现时这组先收走。
             MediaCardStatsOverlay(
               views: imageModel.numViews,
               comments: imageModel.numComments,
-              visible: !reblockVisible,
             ),
-            ReblockChip(visible: reblockVisible, onTap: onReblock),
           ],
         ),
       ),

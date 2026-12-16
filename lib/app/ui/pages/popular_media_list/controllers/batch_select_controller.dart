@@ -1,6 +1,7 @@
 import 'package:get/get.dart';
 import 'package:i_iwara/app/models/video.model.dart';
 import 'package:i_iwara/app/models/image.model.dart';
+import 'package:i_iwara/app/services/content_block_service.dart';
 import 'package:i_iwara/app/ui/widgets/glass/glass_selection.dart';
 
 /// 批量选择控制器
@@ -84,13 +85,38 @@ class BatchSelectController<T> extends GetxController {
     return null;
   }
 
+  /// 命中屏蔽（用户规则 / 内置违禁词）的内容在列表里直接不显示，
+  /// 「全选 / 连选」也不能把它算进来——否则会选中看不见的内容。
+  bool _isHiddenBlocked(T media) {
+    if (!Get.isRegistered<ContentBlockService>()) return false;
+    final svc = Get.find<ContentBlockService>();
+    if (media is Video) {
+      return svc.check(
+            title: media.title,
+            authorId: media.user?.id,
+            tagIds: media.tags?.map((t) => t.id),
+          ) !=
+          null;
+    }
+    if (media is ImageModel) {
+      return svc.check(
+            title: media.title,
+            authorId: media.user?.id,
+            tagIds: media.tags.map((t) => t.id),
+          ) !=
+          null;
+    }
+    return false;
+  }
+
   /// 当前可见的这批是否已被全选。
   ///
   /// 分页模式下 [items] 就是本页，所以「全选」的语义天然是**全选本页**——
   /// 翻页会清空选择（见 [onPageChanged]），跨页全选是够不着的东西，不给按钮。
   bool isAllSelected(List<T> items) {
-    if (items.isEmpty) return false;
-    for (final item in items) {
+    final selectable = items.where((e) => !_isHiddenBlocked(e)).toList();
+    if (selectable.isEmpty) return false;
+    for (final item in selectable) {
       final id = _idOf(item);
       if (id == null || !selectedMediaIds.contains(id)) return false;
     }
@@ -99,9 +125,10 @@ class BatchSelectController<T> extends GetxController {
 
   /// 全选 [items]；已经全选时改为取消全选。
   void toggleSelectAll(List<T> items) {
-    if (items.isEmpty) return;
-    if (isAllSelected(items)) {
-      for (final item in items) {
+    final selectable = items.where((e) => !_isHiddenBlocked(e)).toList();
+    if (selectable.isEmpty) return;
+    if (isAllSelected(selectable)) {
+      for (final item in selectable) {
         final id = _idOf(item);
         if (id == null) continue;
         selectedMediaIds.remove(id);
@@ -109,7 +136,7 @@ class BatchSelectController<T> extends GetxController {
       }
       return;
     }
-    for (final item in items) {
+    for (final item in selectable) {
       final id = _idOf(item);
       if (id == null) continue;
       selectedMediaIds.add(id);
@@ -129,8 +156,9 @@ class BatchSelectController<T> extends GetxController {
   /// 运行时的 T 过滤。
   SelectionModel selectionModel({List<Object?> Function()? loadedItems}) {
     final source = loadedItems;
-    List<T> items() =>
-        source == null ? <T>[] : source().whereType<T>().toList();
+    List<T> items() => source == null
+        ? <T>[]
+        : source().whereType<T>().where((e) => !_isHiddenBlocked(e)).toList();
     return SelectionModel(
       enter: enterMultiSelect,
       isSelected: (key) => selectedMediaIds.contains(key),
